@@ -219,6 +219,7 @@ class GenerateCalibrationMatInput(StrictModel):
     paper_size: Literal["a4", "a3"] = "a4"
     session_id: str | None = None
     output_path: str | None = None
+    dark_center_inset: bool = False
 
 
 class GenerateCalibrationMatOutput(StrictModel):

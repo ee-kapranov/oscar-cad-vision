@@ -21,7 +21,6 @@ from oscar_vision.schemas import (
     OutlineLineSegment,
     PartContext,
     PartOverride,
-    PhotoInput,
     PointMM,
     UpdatePartContextInput,
 )
@@ -178,15 +177,6 @@ def test_cache_cleanup_removes_only_expired_sessions(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("tool_name", "input_payload"),
     [
-        ("generate_calibration_mat", GenerateCalibrationMatInput()),
-        (
-            "ingest_photo_set",
-            IngestPhotoSetInput(photos=[PhotoInput(view="top", path="/tmp/top.jpg")]),
-        ),
-        (
-            "calibrate_plane",
-            CalibratePlaneInput(session_id="session", source_asset_id="asset"),
-        ),
         (
             "extract_part_features",
             ExtractPartFeaturesInput(session_id="session", calibrated_asset_id="asset"),
@@ -229,6 +219,24 @@ def test_all_mcp_tools_are_strict_registered_and_return_not_implemented(
 
     assert isinstance(result, ErrorPayload)
     assert result.error_code == "NOT_IMPLEMENTED"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "input_type"),
+    [
+        ("generate_calibration_mat", GenerateCalibrationMatInput),
+        ("ingest_photo_set", IngestPhotoSetInput),
+        ("calibrate_plane", CalibratePlaneInput),
+    ],
+)
+def test_sprint1_mcp_tools_are_strict_registered(tool_name: str, input_type: type) -> None:
+    tool = mcp._tool_manager.get_tool(tool_name)  # noqa: SLF001
+    assert tool is not None
+    assert tool.parameters["additionalProperties"] is False
+    request_reference = tool.parameters["properties"]["request"]["$ref"]
+    request_definition_name = request_reference.rsplit("/", 1)[-1]
+    assert tool.parameters["$defs"][request_definition_name]["additionalProperties"] is False
+    assert input_type.model_json_schema()["additionalProperties"] is False
 
 
 def test_all_strict_models_forbid_extra_json_schema_properties() -> None:
