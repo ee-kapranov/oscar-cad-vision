@@ -1,0 +1,176 @@
+"""Persistent local sessions and SHA-256-addressed assets."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from oscar_vision.schemas import AssetReference, CanonicalPartSpec, PartContext, utc_now
+
+_SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_CONTEXT_FILENAME = "part_context.json"
+_COPY_BUFFER_SIZE = 1024 * 1024
+
+
+def default_cache_root() -> Path:
+    """Resolve the cache root without allowing the empty environment value."""
+    configured = os.environ.get("OSCAR_CACHE_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (Path.cwd() / ".oscar_cache").resolve()
+
+
+class SessionStore:
+    """Own one local session directory and its canonical context."""
+
+    def __init__(self, session_id: str | None = None, cache_dir: str | Path | None = None) -> None:
+        selected_id = session_id or uuid4().hex
+        if not _SESSION_ID_PATTERN.fullmatch(selected_id):
+            raise ValueError("session_id must contain only letters, digits, '_' or '-'")
+
+        self.session_id = selected_id
+        self.cache_root = (
+            Path(cache_dir).expanduser().resolve()
+            if cache_dir is not None
+            else default_cache_root()
+        )
+        self.session_dir = self.cache_root / self.session_id
+        self.assets_dir = self.session_dir / "assets"
+        self.context_path = self.session_dir / _CONTEXT_FILENAME
+        self.assets_dir.mkdir(parents=True, exist_ok=True)
+        self.context = self._load_or_create_context()
+
+    @classmethod
+    def load(cls, session_id: str, cache_dir: str | Path | None = None) -> SessionStore:
+        """Reload an existing session or create a new context for that session ID."""
+        return cls(session_id=session_id, cache_dir=cache_dir)
+
+    def _load_or_create_context(self) -> PartContext:
+        if not self.context_path.exists():
+            context = PartContext(session_id=self.session_id)
+            self.save_context(context)
+            return context
+        payload = json.loads(self.context_path.read_text(encoding="utf-8"))
+        context = PartContext.model_validate(payload)
+        if context.session_id != self.session_id:
+            raise ValueError(
+                f"persisted session_id {context.session_id!r} does not match {self.session_id!r}"
+            )
+        return context
+
+    def save_context(self, context: PartContext | None = None) -> PartContext:
+        """Persist the context atomically and update its modification time."""
+        selected = context or self.context
+        if selected.session_id != self.session_id:
+            raise ValueError("cannot persist a context for a different session")
+        selected.updated_at = utc_now()
+        self._atomic_write_json(self.context_path, selected.model_dump(mode="json"))
+        self.context = selected
+        return selected
+
+    def register_asset(
+        self,
+        source_path: str | Path,
+        *,
+        role: str,
+        original_filename: str | None = None,
+        media_type: str | None = None,
+    ) -> AssetReference:
+        """Copy a file into the session, index it by SHA-256, and persist it."""
+        source = Path(source_path).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f"asset source does not exist: {source}")
+
+        asset_id = self._sha256(source)
+        media_type = (
+            media_type or mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        )
+        suffix = source.suffix.lower()
+        destination = self.assets_dir / f"{asset_id}{suffix}"
+        if not destination.exists():
+            self._atomic_copy(source, destination)
+
+        reference = AssetReference(
+            asset_id=asset_id,
+            path=str(destination),
+            sha256=asset_id,
+            original_filename=original_filename or source.name,
+            media_type=media_type,
+            byte_size=source.stat().st_size,
+            role=role,
+            created_at=utc_now(),
+        )
+        self.context.assets[asset_id] = reference
+        self.save_context()
+        return reference
+
+    def get_asset(self, asset_id: str) -> AssetReference:
+        """Resolve an indexed asset and verify that its content still exists."""
+        try:
+            reference = self.context.assets[asset_id]
+        except KeyError as exc:
+            raise FileNotFoundError(f"asset is not registered in this session: {asset_id}") from exc
+        if not Path(reference.path).is_file():
+            raise FileNotFoundError(f"indexed asset is missing from the cache: {reference.path}")
+        return reference
+
+    def set_latest_spec(self, spec: CanonicalPartSpec) -> PartContext:
+        """Persist the latest canonical extraction result."""
+        self.context.latest_spec = spec
+        return self.save_context()
+
+    @staticmethod
+    def _sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while chunk := stream.read(_COPY_BUFFER_SIZE):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @staticmethod
+    def _atomic_write_json(path: Path, payload: object) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+                json.dump(payload, stream, indent=2, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, path)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+    @staticmethod
+    def _atomic_copy(source: Path, destination: Path) -> None:
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=destination.parent,
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+            shutil.copyfile(source, temporary_path)
+            os.replace(temporary_path, destination)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)

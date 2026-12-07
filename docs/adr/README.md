@@ -1,0 +1,8 @@
+# Architecture Decision Records (ADRs)
+
+ADRs in this directory are **append-only**.
+- Use sequential 4-digit numbering: `0001-short-kebab-title.md`.
+- Once an ADR is `Accepted`, do not rewrite its decision body. To change direction, create a new ADR that supersedes the previous one.
+
+## Index
+- [ADR-0001: Isolated Vision MCP and Canonical Part Spec](0001-isolated-vision-mcp-and-canonical-spec.md)
