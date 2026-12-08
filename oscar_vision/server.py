@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -15,10 +16,17 @@ from pydantic import JsonValue
 
 from oscar_vision.calibration.aruco_mat import generate_aruco_mat
 from oscar_vision.calibration.rectify import rectify_plane
+from oscar_vision.diff.cad_compare import compare_cad_images
 from oscar_vision.errors import OscarError, OscarErrorCode
+from oscar_vision.extraction.contour_fit import fit_outer_contour
+from oscar_vision.extraction.holes import classify_inner_contours, detect_symmetry_axes
+from oscar_vision.extraction.segment import AmbiguousSegmentationError, segment_part
+from oscar_vision.extraction.standard_snap import recompute_part_spec, snap_part_spec
 from oscar_vision.schemas import (
+    CalibratedAssetMetadata,
     CalibratePlaneInput,
     CalibratePlaneOutput,
+    CanonicalPartSpec,
     CompareCadToPhotoInput,
     CompareCadToPhotoOutput,
     ErrorPayload,
@@ -26,15 +34,21 @@ from oscar_vision.schemas import (
     ExtractPartFeaturesOutput,
     GenerateCalibrationMatInput,
     GenerateCalibrationMatOutput,
+    HoleSemanticsUpdate,
     IngestedPhoto,
     IngestPhotoSetInput,
     IngestPhotoSetOutput,
     InspectFeatureCropInput,
     InspectFeatureCropOutput,
+    MeasuredMM,
+    PartOverride,
+    SuggestedParameter,
     UpdatePartContextInput,
     UpdatePartContextOutput,
 )
 from oscar_vision.store.session import SessionStore
+from oscar_vision.vision.cropper import render_feature_crop
+from oscar_vision.vision.overlay import render_feature_overlay
 
 mcp = FastMCP("oscar-cad-vision")
 _BLUR_THRESHOLD = 35.0
@@ -76,7 +90,13 @@ def _normalize_photo(source_path: Path) -> tuple[PillowImage.Image, PillowImage.
 
 
 def _image_result(
-    output: IngestPhotoSetOutput | CalibratePlaneOutput,
+    output: (
+        IngestPhotoSetOutput
+        | CalibratePlaneOutput
+        | ExtractPartFeaturesOutput
+        | InspectFeatureCropOutput
+        | CompareCadToPhotoOutput
+    ),
     preview_paths: list[Path],
 ) -> CallToolResult:
     image_content = [Image(path=path).to_image_content() for path in preview_paths]
@@ -279,6 +299,16 @@ def calibrate_plane(
             original_filename="rectified_grid_preview.png",
             media_type="image/png",
         )
+        store.set_calibrated_asset_metadata(
+            CalibratedAssetMetadata(
+                calibrated_asset_id=calibrated_asset.asset_id,
+                px_per_mm=result.px_per_mm,
+                plane_size_mm={
+                    "width": result.plane_width_mm,
+                    "height": result.plane_height_mm,
+                },
+            )
+        )
 
     output = CalibratePlaneOutput(
         session_id=store.session_id,
@@ -305,32 +335,425 @@ def calibrate_plane(
 def extract_part_features(
     request: ExtractPartFeaturesInput,
 ) -> ExtractPartFeaturesOutput | ErrorPayload:
-    """Extract canonical 2D part features in a future sprint."""
-    return _not_implemented("extract_part_features")
+    """Segment, decompose, snap, and overlay calibrated 2D part features."""
+    store = SessionStore.load(request.session_id)
+    try:
+        calibrated_asset = store.get_asset(request.calibrated_asset_id)
+        metadata = store.get_calibrated_asset_metadata(request.calibrated_asset_id)
+    except FileNotFoundError as exc:
+        return ErrorPayload(
+            error_code=OscarErrorCode.ASSET_NOT_FOUND,
+            message=str(exc),
+            details={"calibrated_asset_id": request.calibrated_asset_id},
+            hint="Calibrate the source photo with calibrate_plane in this session first.",
+        )
+
+    image = cv2.imread(calibrated_asset.path, cv2.IMREAD_COLOR)
+    if image is None:
+        return _invalid_input_error(
+            "The calibrated asset could not be decoded as an image.",
+            {"asset_id": request.calibrated_asset_id},
+        )
+    try:
+        segmentation = segment_part(image, polarity=request.part_polarity)
+    except AmbiguousSegmentationError as exc:
+        with tempfile.TemporaryDirectory(dir=store.session_dir) as temporary_dir:
+            diagnostic_path = Path(temporary_dir) / "segmentation_diagnostic.png"
+            if cv2.imwrite(str(diagnostic_path), exc.diagnostic_mask):
+                diagnostic_asset = store.register_asset(
+                    diagnostic_path,
+                    role="segmentation_diagnostic",
+                    original_filename=diagnostic_path.name,
+                    media_type="image/png",
+                )
+                exc.details["diagnostic_mask_asset_id"] = diagnostic_asset.asset_id
+                exc.details["diagnostic_mask_path"] = diagnostic_asset.path
+        return ErrorPayload.model_validate(exc.to_dict())
+    except OscarError as exc:
+        return ErrorPayload.model_validate(exc.to_dict())
+
+    image_height_px = image.shape[0]
+    outline = fit_outer_contour(
+        segmentation.outer_contour,
+        image_height_px=image_height_px,
+        px_per_mm=metadata.px_per_mm,
+    )
+    holes, slots = classify_inner_contours(
+        segmentation.mask,
+        image_height_px=image_height_px,
+        px_per_mm=metadata.px_per_mm,
+    )
+    symmetry_axes = detect_symmetry_axes(
+        segmentation.mask,
+        image_height_px=image_height_px,
+        px_per_mm=metadata.px_per_mm,
+    )
+    spec = snap_part_spec(
+        CanonicalPartSpec(
+            outline=outline,
+            holes=holes,
+            slots=slots,
+            symmetry_axes=symmetry_axes,
+            source_session_id=store.session_id,
+            calibrated_asset_id=request.calibrated_asset_id,
+        ),
+        profile=request.standard_snap,
+    )
+    overlay = render_feature_overlay(image, spec, px_per_mm=metadata.px_per_mm)
+
+    with tempfile.TemporaryDirectory(dir=store.session_dir) as temporary_dir:
+        overlay_path = Path(temporary_dir) / "part_features_overlay.png"
+        mask_path = Path(temporary_dir) / "part_segmentation_mask.png"
+        if not cv2.imwrite(str(overlay_path), overlay):
+            return _invalid_input_error("Feature overlay could not be written.")
+        if not cv2.imwrite(str(mask_path), segmentation.mask):
+            return _invalid_input_error("Segmentation mask could not be written.")
+        overlay_asset = store.register_asset(
+            overlay_path,
+            role="feature_overlay",
+            original_filename=overlay_path.name,
+            media_type="image/png",
+        )
+        mask_asset = store.register_asset(
+            mask_path,
+            role="segmentation_mask",
+            original_filename=mask_path.name,
+            media_type="image/png",
+        )
+    store.set_latest_spec(spec)
+    output = ExtractPartFeaturesOutput(
+        session_id=store.session_id,
+        calibrated_asset_id=request.calibrated_asset_id,
+        spec=spec,
+        overlay_asset_id=overlay_asset.asset_id,
+        overlay_path=overlay_asset.path,
+        mask_asset_id=mask_asset.asset_id,
+    )
+    return _image_result(output, [Path(overlay_asset.path)])
 
 
 @mcp.tool()
 def inspect_feature_crop(
     request: InspectFeatureCropInput,
 ) -> InspectFeatureCropOutput | ErrorPayload:
-    """Return a high-resolution feature crop in a future sprint."""
-    return _not_implemented("inspect_feature_crop")
+    """Return a full-resolution, locally gridded feature crop."""
+    store = SessionStore.load(request.session_id)
+    try:
+        calibrated_asset = store.get_asset(request.calibrated_asset_id)
+        metadata = store.get_calibrated_asset_metadata(request.calibrated_asset_id)
+    except FileNotFoundError as exc:
+        return ErrorPayload(
+            error_code=OscarErrorCode.ASSET_NOT_FOUND,
+            message=str(exc),
+            details={"calibrated_asset_id": request.calibrated_asset_id},
+        )
+    if store.context.latest_spec is None:
+        return _invalid_input_error(
+            "No canonical part specification exists for this session.",
+            {"session_id": request.session_id},
+        )
+    image = cv2.imread(calibrated_asset.path, cv2.IMREAD_UNCHANGED)
+    if image is None:
+        return _invalid_input_error(
+            "The calibrated asset could not be decoded as an image.",
+            {"asset_id": request.calibrated_asset_id},
+        )
+    try:
+        crop = render_feature_crop(
+            image,
+            store.context.latest_spec,
+            px_per_mm=metadata.px_per_mm,
+            feature_id=request.feature_id,
+            bbox_mm=request.bbox_mm,
+            padding_mm=request.padding_mm,
+            grid_step_mm=request.grid_step_mm,
+        )
+    except ValueError as exc:
+        return _invalid_input_error(str(exc))
+    with tempfile.TemporaryDirectory(dir=store.session_dir) as temporary_dir:
+        crop_path = Path(temporary_dir) / "feature_crop.png"
+        if not cv2.imwrite(
+            str(crop_path),
+            crop.image,
+            [cv2.IMWRITE_PNG_COMPRESSION, 0],
+        ):
+            return _invalid_input_error("Feature crop could not be written.")
+        crop_asset = store.register_asset(
+            crop_path,
+            role="feature_crop",
+            original_filename=crop_path.name,
+            media_type="image/png",
+        )
+    output = InspectFeatureCropOutput(
+        session_id=store.session_id,
+        calibrated_asset_id=request.calibrated_asset_id,
+        feature_id=request.feature_id,
+        bbox_mm=crop.bbox_mm,
+        crop_asset_id=crop_asset.asset_id,
+        crop_path=crop_asset.path,
+    )
+    return _image_result(output, [Path(crop_asset.path)])
 
 
 @mcp.tool()
 def update_part_context(
     request: UpdatePartContextInput,
 ) -> UpdatePartContextOutput | ErrorPayload:
-    """Persist engineer overrides and recompute the specification in a future sprint."""
-    return _not_implemented("update_part_context")
+    """Persist engineer measurements and semantics without rerunning CV."""
+    store = SessionStore.load(request.session_id)
+    has_updates = bool(
+        request.overrides
+        or request.thickness_z_mm is not None
+        or request.hole_semantics
+        or request.answered_questions
+    )
+    if store.context.latest_spec is None:
+        if has_updates:
+            return _invalid_input_error(
+                "No canonical part specification exists for this session.",
+                {"session_id": request.session_id},
+            )
+        return UpdatePartContextOutput(
+            session_id=store.session_id,
+            part_context=store.context,
+            spec=None,
+        )
+
+    new_overrides = list(request.overrides)
+    if request.thickness_z_mm is not None:
+        new_overrides.append(
+            PartOverride(
+                override_id=f"thickness-{uuid4().hex}",
+                property_path="thickness_z_mm",
+                value=request.thickness_z_mm,
+                unit="mm",
+                source="engineer_caliper",
+            )
+        )
+    for update in request.hole_semantics:
+        new_overrides.extend(_semantics_overrides(update))
+    for answered in request.answered_questions:
+        new_overrides.append(
+            PartOverride(
+                override_id=f"question-{uuid4().hex}",
+                property_path=f"answered_question:{answered.question_id}",
+                value=answered.answer,
+                source="engineer_note",
+            )
+        )
+
+    overrides = (*store.context.overrides, *new_overrides)
+    spec = store.context.latest_spec.model_copy(deep=True)
+    try:
+        for override in overrides:
+            spec = _apply_part_override(spec, override)
+        spec = recompute_part_spec(spec)
+        spec.open_questions_for_engineer = [
+            question
+            for question in spec.open_questions_for_engineer
+            if not _question_was_answered(question.question_id, overrides)
+        ]
+        thickness_values = [
+            override.value
+            for override in overrides
+            if override.property_path == "thickness_z_mm"
+        ]
+        if thickness_values:
+            spec.suggested_varset = _replace_parameter(
+                spec.suggested_varset,
+                SuggestedParameter(
+                    name="thickness_z_mm",
+                    type="length",
+                    value=thickness_values[-1],
+                    reason="Engineer-confirmed part thickness; overrides CV guesses.",
+                ),
+            )
+    except (TypeError, ValueError) as exc:
+        return _invalid_input_error(
+            "A part-context override could not be applied.",
+            {"message": str(exc)},
+        )
+
+    store.context.overrides.extend(new_overrides)
+    store.context.latest_spec = spec
+    store.save_context()
+    return UpdatePartContextOutput(
+        session_id=store.session_id,
+        part_context=store.context,
+        spec=spec,
+    )
 
 
 @mcp.tool()
 def compare_cad_to_photo(
     request: CompareCadToPhotoInput,
 ) -> CompareCadToPhotoOutput | ErrorPayload:
-    """Compare a CAD render to the calibrated photograph in a future sprint."""
-    return _not_implemented("compare_cad_to_photo")
+    """Align and compare an orthographic CAD render with the calibrated photo."""
+    store = SessionStore.load(request.session_id)
+    try:
+        calibrated_asset = store.get_asset(request.calibrated_asset_id)
+        metadata = store.get_calibrated_asset_metadata(request.calibrated_asset_id)
+    except FileNotFoundError as exc:
+        return ErrorPayload(
+            error_code=OscarErrorCode.ASSET_NOT_FOUND,
+            message=str(exc),
+            details={"calibrated_asset_id": request.calibrated_asset_id},
+        )
+    cad_path = Path(request.cad_render_path).expanduser().resolve()
+    if not cad_path.is_file():
+        return _asset_error(request.cad_render_path, "CAD render does not exist")
+    photo = cv2.imread(calibrated_asset.path, cv2.IMREAD_COLOR)
+    cad_render = cv2.imread(str(cad_path), cv2.IMREAD_COLOR)
+    if photo is None or cad_render is None:
+        return _invalid_input_error(
+            "The photo or CAD render could not be decoded as an image."
+        )
+    try:
+        comparison = compare_cad_images(
+            photo,
+            cad_render,
+            px_per_mm=metadata.px_per_mm,
+            threshold_mm=request.threshold_mm,
+            max_rotation_deg=request.max_rotation_deg,
+            max_translation_mm=request.max_translation_mm,
+        )
+    except (ValueError, OscarError) as exc:
+        if isinstance(exc, OscarError):
+            return ErrorPayload.model_validate(exc.to_dict())
+        return _invalid_input_error(str(exc))
+
+    with tempfile.TemporaryDirectory(dir=store.session_dir) as temporary_dir:
+        overlay_path = Path(temporary_dir) / "cad_photo_diff_overlay.png"
+        if not cv2.imwrite(str(overlay_path), comparison.overlay_image):
+            return _invalid_input_error("CAD diff overlay could not be written.")
+        overlay_asset = store.register_asset(
+            overlay_path,
+            role="cad_diff_overlay",
+            original_filename=overlay_path.name,
+            media_type="image/png",
+        )
+    output = CompareCadToPhotoOutput(
+        session_id=store.session_id,
+        calibrated_asset_id=request.calibrated_asset_id,
+        cad_render_path=str(cad_path),
+        iou=comparison.iou,
+        mean_contour_error_mm=comparison.mean_contour_error_mm,
+        max_contour_error_mm=comparison.max_contour_error_mm,
+        worst_deviation_point_mm=comparison.worst_deviation_point_mm,
+        passed=comparison.passed,
+        threshold_mm=request.threshold_mm,
+        overlay_asset_id=overlay_asset.asset_id,
+    )
+    return _image_result(output, [Path(overlay_asset.path)])
+
+
+def _semantics_overrides(update: HoleSemanticsUpdate) -> list[PartOverride]:
+    overrides = [
+        PartOverride(
+            override_id=f"semantics-{uuid4().hex}",
+            target_feature_id=update.feature_id,
+            property_path="semantic_type",
+            value=update.semantic_type,
+            source="confirmed_semantics",
+        )
+    ]
+    if update.depth_mm is not None:
+        overrides.append(
+            PartOverride(
+                override_id=f"depth-{uuid4().hex}",
+                target_feature_id=update.feature_id,
+                property_path="depth_mm",
+                value=update.depth_mm,
+                unit="mm",
+                source="engineer_caliper",
+            )
+        )
+    return overrides
+
+
+def _apply_part_override(
+    spec: CanonicalPartSpec,
+    override: PartOverride,
+) -> CanonicalPartSpec:
+    result = spec.model_copy(deep=True)
+    if override.target_feature_id is None:
+        if override.property_path == "thickness_z_mm" or override.property_path.startswith(
+            "answered_question:"
+        ):
+            return result
+        raise ValueError(f"unsupported override property: {override.property_path}")
+
+    for feature in result.outline:
+        if feature.feature_id != override.target_feature_id:
+            continue
+        if override.property_path not in {"length_mm", "radius_mm", "snapped_mm", "raw_mm"}:
+            raise ValueError(f"unsupported outline property: {override.property_path}")
+        feature.snapped_mm = _override_number(override.value)
+        return result
+    for hole in result.holes:
+        if hole.feature_id != override.target_feature_id:
+            continue
+        if override.property_path in {"diameter_mm", "snapped_mm", "raw_mm"}:
+            hole.snapped_mm = _override_number(override.value)
+        elif override.property_path == "semantic_type":
+            if not isinstance(override.value, str):
+                raise ValueError("semantic_type overrides must be strings")
+            valid_values = {
+                "unknown",
+                "through",
+                "blind",
+                "countersunk",
+                "heat_set_insert",
+                "through_hole",
+                "blind_hole",
+                "threaded",
+            }
+            if override.value not in valid_values:
+                raise ValueError(f"unsupported hole semantic type: {override.value}")
+            hole.semantic_type = override.value  # type: ignore[assignment]
+        elif override.property_path == "depth_mm":
+            depth = _override_number(override.value)
+            hole.depth_mm = MeasuredMM(raw_mm=depth, snapped_mm=depth, confidence=1.0)
+        else:
+            raise ValueError(f"unsupported hole property: {override.property_path}")
+        return result
+    for slot in result.slots:
+        if slot.feature_id != override.target_feature_id:
+            continue
+        measured = _override_number(override.value)
+        if override.property_path == "length_mm":
+            slot.length.snapped_mm = measured
+        elif override.property_path == "width_mm":
+            slot.width.snapped_mm = measured
+        elif override.property_path == "angle_deg":
+            slot.angle_deg = measured
+        else:
+            raise ValueError(f"unsupported slot property: {override.property_path}")
+        return result
+    raise ValueError(f"override target is not present in the spec: {override.target_feature_id}")
+
+
+def _override_number(value: JsonValue) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("measurement override must be numeric")
+    return float(value)
+
+
+def _question_was_answered(
+    question_id: str,
+    overrides: tuple[PartOverride, ...],
+) -> bool:
+    return any(
+        override.property_path == f"answered_question:{question_id}"
+        for override in overrides
+    )
+
+
+def _replace_parameter(
+    parameters: list[SuggestedParameter],
+    parameter: SuggestedParameter,
+) -> list[SuggestedParameter]:
+    return [item for item in parameters if item.name != parameter.name] + [parameter]
 
 
 def _forbid_unknown_tool_arguments() -> None:

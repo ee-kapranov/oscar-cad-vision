@@ -27,6 +27,104 @@ class SyntheticCalibrationFixture:
     part_bbox_mm: tuple[float, float, float, float]
 
 
+@dataclass(frozen=True)
+class SyntheticBracketFixture:
+    image: np.ndarray
+    output_path: Path
+    px_per_mm: float
+    outer_size_mm: tuple[float, float]
+    corner_radius_mm: float
+    hole_diameter_mm: float
+    slot_length_mm: float
+    slot_width_mm: float
+
+
+def render_synthetic_bracket(
+    output_path: str | Path | None = None,
+    *,
+    px_per_mm: float = 4.0,
+    part_level: int = 45,
+    background_level: int = 245,
+) -> SyntheticBracketFixture:
+    """Render a centered 60x40 mm rounded bracket with known holes and a slot."""
+    scale = px_per_mm
+    image_size_px = (round(90.0 * scale), round(70.0 * scale))
+    image = np.full(
+        (image_size_px[1], image_size_px[0], 3),
+        background_level,
+        dtype=np.uint8,
+    )
+    left = round(15.0 * scale)
+    top = round(15.0 * scale)
+    width = round(60.0 * scale)
+    height = round(40.0 * scale)
+    radius = round(5.0 * scale)
+    color = (part_level, part_level, part_level)
+    cv2.rectangle(image, (left + radius, top), (left + width - radius, top + height), color, -1)
+    cv2.rectangle(image, (left, top + radius), (left + width, top + height - radius), color, -1)
+    for center in (
+        (left + radius, top + radius),
+        (left + width - radius, top + radius),
+        (left + radius, top + height - radius),
+        (left + width - radius, top + height - radius),
+    ):
+        cv2.circle(image, center, radius, color, -1, cv2.LINE_AA)
+
+    hole_color = (background_level, background_level, background_level)
+    for x_mm, y_mm in ((25.0, 25.0), (65.0, 25.0), (25.0, 45.0), (65.0, 45.0)):
+        cv2.circle(
+            image,
+            (round(x_mm * scale), round(y_mm * scale)),
+            round(2.1 * scale),
+            hole_color,
+            -1,
+            cv2.LINE_AA,
+        )
+    slot_center = (round(45.0 * scale), round(35.0 * scale))
+    slot_half_straight = round(5.0 * scale)
+    slot_radius = round(2.5 * scale)
+    cv2.rectangle(
+        image,
+        (slot_center[0] - slot_half_straight, slot_center[1] - slot_radius),
+        (slot_center[0] + slot_half_straight, slot_center[1] + slot_radius),
+        hole_color,
+        -1,
+    )
+    cv2.circle(
+        image,
+        (slot_center[0] - slot_half_straight, slot_center[1]),
+        slot_radius,
+        hole_color,
+        -1,
+        cv2.LINE_AA,
+    )
+    cv2.circle(
+        image,
+        (slot_center[0] + slot_half_straight, slot_center[1]),
+        slot_radius,
+        hole_color,
+        -1,
+        cv2.LINE_AA,
+    )
+    if output_path is not None:
+        output = Path(output_path)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if not cv2.imwrite(str(output), image):
+            raise OSError(f"could not write synthetic fixture: {output}")
+    else:
+        output = Path()
+    return SyntheticBracketFixture(
+        image=image,
+        output_path=output,
+        px_per_mm=px_per_mm,
+        outer_size_mm=(60.0, 40.0),
+        corner_radius_mm=5.0,
+        hole_diameter_mm=4.2,
+        slot_length_mm=15.0,
+        slot_width_mm=5.0,
+    )
+
+
 def render_synthetic_calibration_photo(
     output_path: str | Path,
     *,

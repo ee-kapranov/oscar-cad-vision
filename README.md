@@ -20,5 +20,6 @@
 
 - `AGENTS.md` — Repository rules and workflow invariants for AI coding agents.
 - `docs/PLAN.md` — Sprint-by-sprint engineering plan, contracts, corner cases, and acceptance criteria.
+- `docs/WALTER_INTEGRATION.md` — Exact `Image::ImagePlane` attachment and wireframe handoff contract.
 - `docs/adr/` — Append-only Architecture Decision Records.
 - `skills/oscar-photo-to-part/SKILL.md` — Reverse-engineering agent workflow skill.

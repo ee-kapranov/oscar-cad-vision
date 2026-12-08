@@ -79,9 +79,16 @@ class HoleFeature(StrictModel):
     raw_mm: float = Field(..., gt=0.0)
     snapped_mm: float | None = Field(default=None, gt=0.0)
     confidence: float = Field(..., ge=0.0, le=1.0)
-    semantic_type: Literal["unknown", "through_hole", "blind_hole", "countersink", "threaded"] = (
-        "unknown"
-    )
+    semantic_type: Literal[
+        "unknown",
+        "through",
+        "blind",
+        "countersunk",
+        "heat_set_insert",
+        "through_hole",
+        "blind_hole",
+        "threaded",
+    ] = "unknown"
     depth_mm: MeasuredMM | None = None
 
 
@@ -143,6 +150,12 @@ class AssetReference(StrictModel):
     byte_size: int = Field(..., ge=0)
     role: str = Field(..., min_length=1)
     created_at: datetime
+
+
+class CalibratedAssetMetadata(StrictModel):
+    calibrated_asset_id: str = Field(..., min_length=1)
+    px_per_mm: float = Field(..., gt=0)
+    plane_size_mm: PlaneSizeMM
 
 
 class PartOverride(StrictModel):
@@ -336,7 +349,16 @@ class InspectFeatureCropOutput(StrictModel):
 
 class HoleSemanticsUpdate(StrictModel):
     feature_id: str
-    semantic_type: Literal["unknown", "through_hole", "blind_hole", "countersink", "threaded"]
+    semantic_type: Literal[
+        "unknown",
+        "through",
+        "blind",
+        "countersunk",
+        "heat_set_insert",
+        "through_hole",
+        "blind_hole",
+        "threaded",
+    ]
     depth_mm: float | None = Field(default=None, ge=0)
     note: str | None = None
 

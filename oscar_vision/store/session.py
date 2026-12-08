@@ -12,10 +12,17 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from oscar_vision.schemas import AssetReference, CanonicalPartSpec, PartContext, utc_now
+from oscar_vision.schemas import (
+    AssetReference,
+    CalibratedAssetMetadata,
+    CanonicalPartSpec,
+    PartContext,
+    utc_now,
+)
 
 _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _CONTEXT_FILENAME = "part_context.json"
+_CALIBRATION_METADATA_FILENAME = "calibration_metadata.json"
 _COPY_BUFFER_SIZE = 1024 * 1024
 
 
@@ -44,6 +51,7 @@ class SessionStore:
         self.session_dir = self.cache_root / self.session_id
         self.assets_dir = self.session_dir / "assets"
         self.context_path = self.session_dir / _CONTEXT_FILENAME
+        self.calibration_metadata_path = self.session_dir / _CALIBRATION_METADATA_FILENAME
         self.assets_dir.mkdir(parents=True, exist_ok=True)
         self.context = self._load_or_create_context()
 
@@ -121,10 +129,38 @@ class SessionStore:
             raise FileNotFoundError(f"indexed asset is missing from the cache: {reference.path}")
         return reference
 
+    def set_calibrated_asset_metadata(
+        self,
+        metadata: CalibratedAssetMetadata,
+    ) -> CalibratedAssetMetadata:
+        """Persist calibration scale atomically for downstream millimeter extraction."""
+        payload = self._load_calibration_metadata()
+        payload[metadata.calibrated_asset_id] = metadata.model_dump(mode="json")
+        self._atomic_write_json(self.calibration_metadata_path, payload)
+        return metadata
+
+    def get_calibrated_asset_metadata(self, asset_id: str) -> CalibratedAssetMetadata:
+        """Resolve persisted scale metadata for one calibrated asset."""
+        payload = self._load_calibration_metadata()
+        try:
+            return CalibratedAssetMetadata.model_validate(payload[asset_id])
+        except KeyError as exc:
+            raise FileNotFoundError(
+                f"calibration metadata is not registered for asset: {asset_id}"
+            ) from exc
+
     def set_latest_spec(self, spec: CanonicalPartSpec) -> PartContext:
         """Persist the latest canonical extraction result."""
         self.context.latest_spec = spec
         return self.save_context()
+
+    def _load_calibration_metadata(self) -> dict[str, object]:
+        if not self.calibration_metadata_path.exists():
+            return {}
+        payload = json.loads(self.calibration_metadata_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("calibration metadata must be a JSON object")
+        return payload
 
     @staticmethod
     def _sha256(path: Path) -> str:

@@ -1,4 +1,3 @@
-import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -178,10 +177,6 @@ def test_cache_cleanup_removes_only_expired_sessions(tmp_path: Path) -> None:
     ("tool_name", "input_payload"),
     [
         (
-            "extract_part_features",
-            ExtractPartFeaturesInput(session_id="session", calibrated_asset_id="asset"),
-        ),
-        (
             "inspect_feature_crop",
             InspectFeatureCropInput(
                 session_id="session",
@@ -200,7 +195,7 @@ def test_cache_cleanup_removes_only_expired_sessions(tmp_path: Path) -> None:
         ),
     ],
 )
-def test_all_mcp_tools_are_strict_registered_and_return_not_implemented(
+def test_all_mcp_tools_are_strict_registered(
     tool_name: str, input_payload: object
 ) -> None:
     tool = mcp._tool_manager.get_tool(tool_name)  # noqa: SLF001
@@ -215,15 +210,10 @@ def test_all_mcp_tools_are_strict_registered_and_return_not_implemented(
             {"request": input_payload, "unexpected": True}
         )
 
-    result = asyncio.run(tool.run({"request": input_payload}))
-
-    assert isinstance(result, ErrorPayload)
-    assert result.error_code == "NOT_IMPLEMENTED"
-
-
 @pytest.mark.parametrize(
     ("tool_name", "input_type"),
     [
+        ("extract_part_features", ExtractPartFeaturesInput),
         ("generate_calibration_mat", GenerateCalibrationMatInput),
         ("ingest_photo_set", IngestPhotoSetInput),
         ("calibrate_plane", CalibratePlaneInput),
