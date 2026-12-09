@@ -10,6 +10,8 @@ from oscar_vision.schemas import (
     AnsweredQuestion,
     CalibratedAssetMetadata,
     CanonicalPartSpec,
+    CompareCadToPhotoInput,
+    ErrorPayload,
     HoleFeature,
     HoleSemanticsUpdate,
     InspectFeatureCropInput,
@@ -18,7 +20,7 @@ from oscar_vision.schemas import (
     PointMM,
     UpdatePartContextInput,
 )
-from oscar_vision.server import inspect_feature_crop, update_part_context
+from oscar_vision.server import compare_cad_to_photo, inspect_feature_crop, update_part_context
 from oscar_vision.store.session import SessionStore
 from tests.fixtures.synth_generator import render_synthetic_bracket
 
@@ -242,6 +244,80 @@ def test_defects_fail_and_localize(
         np.linalg.norm(np.asarray(result.worst_deviation_point_mm) - expected_point_mm)
     )
     assert localization_error <= 1.0
+
+
+def test_compare_rejects_mismatched_capture_projection(
+    tmp_path: Path,
+) -> None:
+    fixture = render_synthetic_bracket(tmp_path / "projection-photo.png")
+    mask = segment_part(fixture.image, polarity="auto").mask
+    cad = _wireframe(mask)[: mask.shape[0] // 2, :]
+
+    with pytest.raises(ValueError, match="aspect ratio"):
+        compare_cad_images(
+            fixture.image,
+            cad,
+            px_per_mm=fixture.px_per_mm,
+            threshold_mm=0.30,
+        )
+
+
+def test_compare_tool_requires_png_walter_capture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OSCAR_CACHE_DIR", str(tmp_path / "cache"))
+    fixture = render_synthetic_bracket(tmp_path / "png-check-photo.png")
+    store = SessionStore("png-check-session")
+    calibrated = store.register_asset(fixture.output_path, role="calibrated_plane")
+    store.set_calibrated_asset_metadata(
+        CalibratedAssetMetadata(
+            calibrated_asset_id=calibrated.asset_id,
+            px_per_mm=fixture.px_per_mm,
+            plane_size_mm={"width": 90.0, "height": 70.0},
+        )
+    )
+    non_png_path = tmp_path / "wireframe.jpg"
+    cv2.imwrite(str(non_png_path), fixture.image)
+
+    result = compare_cad_to_photo(
+        CompareCadToPhotoInput(
+            session_id=store.session_id,
+            calibrated_asset_id=calibrated.asset_id,
+            cad_render_path=str(non_png_path),
+        )
+    )
+
+    assert isinstance(result, ErrorPayload)
+    assert "PNG" in result.message
+
+
+def test_compare_tool_requires_absolute_walter_capture_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OSCAR_CACHE_DIR", str(tmp_path / "cache"))
+    fixture = render_synthetic_bracket(tmp_path / "absolute-path-photo.png")
+    store = SessionStore("absolute-path-session")
+    calibrated = store.register_asset(fixture.output_path, role="calibrated_plane")
+    store.set_calibrated_asset_metadata(
+        CalibratedAssetMetadata(
+            calibrated_asset_id=calibrated.asset_id,
+            px_per_mm=fixture.px_per_mm,
+            plane_size_mm={"width": 90.0, "height": 70.0},
+        )
+    )
+
+    result = compare_cad_to_photo(
+        CompareCadToPhotoInput(
+            session_id=store.session_id,
+            calibrated_asset_id=calibrated.asset_id,
+            cad_render_path="wireframe.png",
+        )
+    )
+
+    assert isinstance(result, ErrorPayload)
+    assert "absolute" in result.message
 
 
 def _wireframe(mask: np.ndarray) -> np.ndarray:

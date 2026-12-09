@@ -53,6 +53,7 @@ from oscar_vision.vision.overlay import render_feature_overlay
 mcp = FastMCP("oscar-cad-vision")
 _BLUR_THRESHOLD = 35.0
 _PREVIEW_MAX_DIMENSION_PX = 1024
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def _not_implemented(tool_name: str) -> ErrorPayload:
@@ -599,9 +600,33 @@ def compare_cad_to_photo(
             message=str(exc),
             details={"calibrated_asset_id": request.calibrated_asset_id},
         )
-    cad_path = Path(request.cad_render_path).expanduser().resolve()
+    supplied_cad_path = Path(request.cad_render_path).expanduser()
+    if not supplied_cad_path.is_absolute():
+        return _invalid_input_error(
+            "CAD render path must be absolute.",
+            {"path": request.cad_render_path},
+        )
+    cad_path = supplied_cad_path.resolve()
     if not cad_path.is_file():
         return _asset_error(request.cad_render_path, "CAD render does not exist")
+    if cad_path.suffix.lower() != ".png":
+        return _invalid_input_error(
+            "W.A.L.T.E.R. viewport captures must be PNG files.",
+            {"path": str(cad_path), "suffix": cad_path.suffix},
+        )
+    try:
+        with cad_path.open("rb") as stream:
+            signature = stream.read(len(_PNG_SIGNATURE))
+    except OSError as exc:
+        return _invalid_input_error(
+            "CAD render could not be read.",
+            {"path": str(cad_path), "error": str(exc)},
+        )
+    if signature != _PNG_SIGNATURE:
+        return _invalid_input_error(
+            "CAD render path does not contain a PNG image.",
+            {"path": str(cad_path)},
+        )
     photo = cv2.imread(calibrated_asset.path, cv2.IMREAD_COLOR)
     cad_render = cv2.imread(str(cad_path), cv2.IMREAD_COLOR)
     if photo is None or cad_render is None:
@@ -643,6 +668,7 @@ def compare_cad_to_photo(
         passed=comparison.passed,
         threshold_mm=request.threshold_mm,
         overlay_asset_id=overlay_asset.asset_id,
+        overlay_path=overlay_asset.path,
     )
     return _image_result(output, [Path(overlay_asset.path)])
 

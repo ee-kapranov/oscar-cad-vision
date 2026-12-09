@@ -10,6 +10,9 @@ from numpy.typing import NDArray
 
 from oscar_vision.extraction.segment import segment_part
 
+_MINIMUM_PASS_IOU = 0.98
+_ASPECT_RATIO_TOLERANCE = 0.01
+
 
 @dataclass(frozen=True)
 class CadComparison:
@@ -35,6 +38,13 @@ def compare_cad_images(
     """Compare filled photo and CAD outer/inner contours in rectified coordinates."""
     if px_per_mm <= 0.0 or threshold_mm <= 0.0:
         raise ValueError("positive scale and threshold values are required")
+    photo_aspect = photo.shape[1] / photo.shape[0]
+    cad_aspect = cad_render.shape[1] / cad_render.shape[0]
+    if abs(cad_aspect / photo_aspect - 1.0) > _ASPECT_RATIO_TOLERANCE:
+        raise ValueError(
+            "CAD render aspect ratio does not match the calibrated plane "
+            f"({cad_aspect:.6f} != {photo_aspect:.6f})"
+        )
     photo_mask = segment_part(photo, polarity="auto").mask
     cad_mask = _extract_cad_mask(cad_render, photo_mask.shape)
     aligned_cad, transform = _align_outer_contours(
@@ -71,7 +81,7 @@ def compare_cad_images(
         mean_contour_error_mm=mean_error,
         max_contour_error_mm=max_error,
         worst_deviation_point_mm=worst_point,
-        passed=max_error <= threshold_mm,
+        passed=iou >= _MINIMUM_PASS_IOU and max_error <= threshold_mm,
         overlay_image=overlay,
     )
 

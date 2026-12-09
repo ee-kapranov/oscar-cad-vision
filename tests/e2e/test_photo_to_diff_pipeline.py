@@ -139,6 +139,7 @@ def test_complete_photo_to_cad_diff_pipeline(
     assert comparison["iou"] >= 0.98
     assert comparison["max_contour_error_mm"] <= 0.30
     assert comparison["passed"] is True
+    assert Path(comparison["overlay_path"]).is_file()
 
 
 def _result_payload(result: CallToolResult | ErrorPayload) -> dict:

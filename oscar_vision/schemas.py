@@ -226,6 +226,7 @@ class VisualDiffResult(StrictModel):
     passed: bool
     threshold_mm: float = Field(..., gt=0.0)
     overlay_asset_id: str
+    overlay_path: str = Field(..., min_length=1)
 
 
 class GenerateCalibrationMatInput(StrictModel):

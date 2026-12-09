@@ -115,6 +115,8 @@ Requirements for the resulting capture:
   projection or zoom.
 - Return a readable local PNG path. A missing path, non-PNG file, or failed capture
   is an error and must stop the loop.
+- Match the calibrated plane aspect ratio. O.S.C.A.R. rejects a mismatched
+  projection before attempting contour alignment.
 
 Pass the returned PNG path to `compare_cad_to_photo`:
 
@@ -131,10 +133,12 @@ Pass the returned PNG path to `compare_cad_to_photo`:
 }
 ```
 
-The comparison is successful only when `passed` is true. `iou` is reported for
-coverage, while `mean_contour_error_mm` and `max_contour_error_mm` are the
-engineering pass metrics. If it fails, use `worst_deviation_point_mm` and the
-diff overlay to correct the native model, then repeat capture and comparison.
+The comparison is successful only when `passed` is true, which requires both
+`iou >= 0.98` and `max_contour_error_mm <= threshold_mm`. `mean_contour_error_mm`
+and `max_contour_error_mm` are the engineering pass metrics. The result includes
+both `overlay_asset_id` and its readable absolute `overlay_path`. If it fails, use
+`worst_deviation_point_mm` and the diff overlay to correct the native model, then
+repeat capture and comparison.
 Raising `threshold_mm`, hiding mismatched geometry, or reusing a stale capture is
 not an acceptable recovery.
 
