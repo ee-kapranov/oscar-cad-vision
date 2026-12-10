@@ -1,3 +1,6 @@
+import tomllib
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -7,7 +10,10 @@ from oscar_vision.schemas import PlaneSizeMM
 
 
 def test_version_defined() -> None:
-    assert __version__ == "0.1.0"
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    with pyproject.open("rb") as stream:
+        project_version = tomllib.load(stream)["project"]["version"]
+    assert __version__ == project_version
 
 
 def test_strict_model_forbids_extra_fields() -> None:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "oscar-cad-vision"
-version = "0.1.0"
+version = "0.2.0"
 description = "O.S.C.A.R. — Optical System for Calibration, Analysis & Reverse-engineering (MCP server for photo-to-CAD workflows)"
 readme = "README.md"
 requires-python = ">=3.11"
