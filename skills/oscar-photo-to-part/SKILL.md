@@ -66,7 +66,10 @@ Input for the preferred mat workflow:
 }
 ```
 
-Allowed `method` values are `auto_aruco`, `a4_corners`, and `two_points`.
+Allowed `method` values are `auto_aruco`, `a4_corners`, `two_points`, and
+`four_points`. Use `four_points` for a cutting mat or square grid with known
+plane dimensions. Use `two_points` for a ruler, caliper, scale bar, or another
+known-scale segment.
 For `two_points`, omit `plane_size_mm` only if the actual measured plane extent is
 unknown and provide:
 
@@ -77,6 +80,24 @@ unknown and provide:
   "distance_mm": measured_distance
 }
 ```
+
+Set `scale_source` inside the reference to `ruler`, `caliper`, `scale_bar`, or
+`other_known_scale`. For a known cutting mat or grid, provide ordered corners:
+
+```json
+"plane_size_mm": {"width": 300.0, "height": 300.0},
+"four_point_reference": {
+  "top_left_px": [x1, y1],
+  "top_right_px": [x2, y2],
+  "bottom_right_px": [x3, y3],
+  "bottom_left_px": [x4, y4],
+  "scale_source": "cutting_mat"
+}
+```
+
+Camera make/model/lens/focal EXIF is retained during ingest and may be augmented
+by explicit `camera_metadata`. Named `DistortionProfile` records can be registered
+and reused, but EXIF focal length alone does not provide absolute millimeters.
 
 For a part taller than 10 mm, provide `part_height_mm` and
 `camera_distance_mm` when known. A missing distance produces `PARALLAX_WARNING`.
@@ -227,7 +248,10 @@ After modeling, call W.A.L.T.E.R.'s `capture_viewport`:
 {
   "display_mode": "wireframe",
   "resolution": [2100, 2970],
-  "views": ["top"]
+  "views": ["top"],
+  "output_dir": "/absolute/project/oscar-captures",
+  "overwrite": true,
+  "frame_object_name": "OscarReferenceImage"
 }
 ```
 

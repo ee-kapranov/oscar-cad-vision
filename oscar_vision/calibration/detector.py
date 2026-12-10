@@ -15,7 +15,12 @@ from oscar_vision.calibration.aruco_mat import (
 )
 from oscar_vision.errors import OscarError, OscarErrorCode
 
-CalibrationMethod = Literal["auto_aruco", "a4_corners", "two_points"]
+CalibrationMethod = Literal[
+    "auto_aruco",
+    "a4_corners",
+    "two_points",
+    "four_points",
+]
 
 
 @dataclass(frozen=True)

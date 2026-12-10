@@ -39,9 +39,16 @@ def rectify_plane(
     method: CalibrationMethod,
     plane_size_mm: tuple[float, float] | None,
     two_point_reference: tuple[tuple[float, float], tuple[float, float], float] | None,
-    printer_scale_factor: float,
-    part_height_mm: float | None,
-    camera_distance_mm: float | None,
+    four_point_reference: tuple[
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+        tuple[float, float],
+    ]
+    | None = None,
+    printer_scale_factor: float = 1.0,
+    part_height_mm: float | None = None,
+    camera_distance_mm: float | None = None,
 ) -> RectificationResult:
     """Rectify a photo and produce a millimeter-gridded compact preview."""
     paper_size = _infer_paper_size(plane_size_mm)
@@ -97,6 +104,72 @@ def rectify_plane(
             plane_height_mm=plane_height,
             reprojection_error_mm=0.0,
             scale_uncertainty_mm=printer_scale_factor / output_px_per_mm,
+            warnings=tuple(warnings),
+        )
+
+    if method == "four_points":
+        if four_point_reference is None:
+            raise OscarError(
+                OscarErrorCode.INVALID_GEOMETRY_INPUT,
+                "four_point_reference is required for four_points calibration.",
+            )
+        if plane_size_mm is None:
+            raise OscarError(
+                OscarErrorCode.INVALID_GEOMETRY_INPUT,
+                "plane_size_mm is required for four_points calibration.",
+            )
+        plane_width_mm, plane_height_mm = plane_size_mm
+        source_points = np.asarray(four_point_reference, dtype=np.float32)
+        target_points = np.asarray(
+            [
+                [0.0, 0.0],
+                [plane_width_mm, 0.0],
+                [plane_width_mm, plane_height_mm],
+                [0.0, plane_height_mm],
+            ],
+            dtype=np.float32,
+        ) * output_px_per_mm
+        homography, _ = cv2.findHomography(source_points, target_points, method=0)
+        if homography is None or not np.isfinite(homography).all():
+            raise OscarError(
+                OscarErrorCode.INVALID_GEOMETRY_INPUT,
+                "A finite four-point calibration homography could not be computed.",
+            )
+        projected = cv2.perspectiveTransform(source_points[None, :, :], homography)[0]
+        reprojection_error_mm = float(
+            np.mean(np.linalg.norm(projected - target_points, axis=1))
+            / output_px_per_mm
+        )
+        if reprojection_error_mm > MAX_REPROJECTION_ERROR_MM:
+            raise OscarError(
+                OscarErrorCode.HIGH_REPROJECTION_ERROR,
+                "Four-point calibration reprojection error exceeds the 0.15 mm limit.",
+                details={
+                    "reprojection_error_mm": reprojection_error_mm,
+                    "threshold_mm": MAX_REPROJECTION_ERROR_MM,
+                },
+                hint="Use exactly matched corners and verify the known plane dimensions.",
+            )
+        output_width_px = int(round(plane_width_mm * output_px_per_mm))
+        output_height_px = int(round(plane_height_mm * output_px_per_mm))
+        calibrated = cv2.warpPerspective(
+            image,
+            homography,
+            (output_width_px, output_height_px),
+            flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=(255, 255, 255),
+        )
+        preview = render_grid_preview(calibrated, px_per_mm=output_px_per_mm)
+        return RectificationResult(
+            calibrated_image=calibrated,
+            preview_image=preview,
+            homography_3x3=homography,
+            px_per_mm=output_px_per_mm,
+            plane_width_mm=plane_width_mm,
+            plane_height_mm=plane_height_mm,
+            reprojection_error_mm=reprojection_error_mm,
+            scale_uncertainty_mm=1.0 / output_px_per_mm,
             warnings=tuple(warnings),
         )
 

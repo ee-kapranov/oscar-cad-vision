@@ -8,6 +8,7 @@ fi
 echo "[1/5] Checking ADR structure..."
 test -f docs/adr/README.md
 test -f docs/adr/0001-isolated-vision-mcp-and-canonical-spec.md
+test -f docs/adr/0002-universal-image-scale-and-camera-profiles.md
 
 echo "[2/5] Checking FreeCAD import isolation..."
 python - <<'PY'
@@ -33,7 +34,7 @@ if violations:
     raise SystemExit("Forbidden FreeCAD imports:\n" + "\n".join(violations))
 PY
 
-echo "[3/5] Checking strict registration of all 7 MCP tools..."
+echo "[3/5] Checking strict registration of all MCP tools..."
 python - <<'PY'
 from oscar_vision.server import mcp
 
@@ -45,6 +46,8 @@ expected = {
     "inspect_feature_crop",
     "update_part_context",
     "compare_cad_to_photo",
+    "register_distortion_profile",
+    "list_distortion_profiles",
 }
 tools = {tool.name: tool for tool in mcp._tool_manager.list_tools()}
 registered = set(tools)

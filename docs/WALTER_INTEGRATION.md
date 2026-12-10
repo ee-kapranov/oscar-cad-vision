@@ -96,7 +96,10 @@ request is:
 {
   "display_mode": "wireframe",
   "resolution": [2100, 2970],
-  "views": ["top"]
+  "views": ["top"],
+  "output_dir": "/absolute/walter-output-directory",
+  "overwrite": true,
+  "frame_object_name": "OscarReferenceImage"
 }
 ```
 
@@ -113,8 +116,10 @@ Requirements for the resulting capture:
 - Keep the camera centered on the same physical frame. O.S.C.A.R. permits only
   bounded translation/rotation alignment; it must not compensate for a changed
   projection or zoom.
-- Return a readable local PNG path. A missing path, non-PNG file, or failed capture
+- Return a readable local PNG path plus `pixel_scale_mm`. A missing path, non-PNG file, or failed capture
   is an error and must stop the loop.
+- Frame the exact attached image plane, not `fitAll()`, and use an orthographic
+  camera. Hide the reference `ImagePlane` before saving the wireframe.
 - Match the calibrated plane aspect ratio. O.S.C.A.R. rejects a mismatched
   projection before attempting contour alignment.
 

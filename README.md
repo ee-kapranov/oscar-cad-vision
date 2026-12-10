@@ -6,6 +6,8 @@
 
 - **Isolated CV Stack:** Runs in its own Python 3.11+ environment (`OpenCV`, `NumPy`, `SciPy`, `Shapely`, `Pillow`, `ReportLab`) with zero dependencies inside FreeCAD.
 - **Metrology-First:** Generates 1:1 printable ArUco calibration mats (`oscar_mat_a4.pdf` / `oscar_mat_a3.pdf`), rectifies perspective, tracks reprojection error, and outputs right-handed Cartesian millimeter coordinates (`Y` up).
+- **Generic Scale Sources:** Supports ArUco, sheet corners, two-point rulers/calipers/scale bars, and four-point cutting mats or square grids.
+- **Camera Reuse:** Extracts standard camera/lens/focal EXIF metadata and stores named lens distortion profiles for later sessions.
 - **CV + VLM Split:** OpenCV handles sub-pixel contours, arcs, holes, and slots; VLM inspects hi-res millimeter-gridded ROI crops for engineering semantics (through-hole vs. countersink, fillets, chamfers).
 - **Closed Visual Diff:** Compares orthogonal wireframe renders from W.A.L.T.E.R. against rectified part photos with IoU and millimeter contour-error metrics.
 

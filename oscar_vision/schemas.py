@@ -42,6 +42,33 @@ class MeasuredMM(StrictModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
 
 
+class CameraMetadata(StrictModel):
+    make: str | None = None
+    model: str | None = None
+    lens_make: str | None = None
+    lens_model: str | None = None
+    focal_length_mm: float | None = Field(default=None, gt=0)
+    focal_length_35mm_mm: float | None = Field(default=None, gt=0)
+    sensor_width_mm: float | None = Field(default=None, gt=0)
+    sensor_height_mm: float | None = Field(default=None, gt=0)
+    exif_orientation: int | None = Field(default=None, ge=1, le=8)
+    source: Literal["exif", "user", "exif_and_user"] = "exif"
+
+
+class DistortionProfile(StrictModel):
+    profile_id: str = Field(..., min_length=1)
+    camera_make: str | None = None
+    camera_model: str | None = None
+    lens_make: str | None = None
+    lens_model: str | None = None
+    focal_length_mm: float | None = Field(default=None, gt=0)
+    focal_length_35mm_mm: float | None = Field(default=None, gt=0)
+    coefficients: list[float] = Field(default_factory=list)
+    source: Literal["user", "known_database", "calibration"] = "user"
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
 class OutlineLineSegment(StrictModel):
     type: Literal["line"]
     feature_id: str = Field(..., min_length=1)
@@ -150,12 +177,26 @@ class AssetReference(StrictModel):
     byte_size: int = Field(..., ge=0)
     role: str = Field(..., min_length=1)
     created_at: datetime
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
 
 
 class CalibratedAssetMetadata(StrictModel):
     calibrated_asset_id: str = Field(..., min_length=1)
     px_per_mm: float = Field(..., gt=0)
     plane_size_mm: PlaneSizeMM
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
+    scale_source: Literal[
+        "auto_aruco",
+        "a4_corners",
+        "cutting_mat",
+        "square_grid",
+        "ruler",
+        "caliper",
+        "scale_bar",
+        "other_known_scale",
+    ] = "other_known_scale"
 
 
 class PartOverride(StrictModel):
@@ -211,6 +252,18 @@ class CalibrationResult(StrictModel):
     estimated_scale_uncertainty_mm: float = Field(..., ge=0)
     homography_3x3: list[list[float]]
     warnings: list[str] = Field(default_factory=list)
+    scale_source: Literal[
+        "auto_aruco",
+        "a4_corners",
+        "cutting_mat",
+        "square_grid",
+        "ruler",
+        "caliper",
+        "scale_bar",
+        "other_known_scale",
+    ] = "other_known_scale"
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
 
 
 class VisualDiffResult(StrictModel):
@@ -254,6 +307,8 @@ class PhotoInput(StrictModel):
 class IngestPhotoSetInput(StrictModel):
     photos: list[PhotoInput] = Field(..., min_length=1, max_length=3)
     session_id: str | None = None
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
 
     @model_validator(mode="after")
     def unique_views(self) -> "IngestPhotoSetInput":
@@ -271,6 +326,8 @@ class IngestedPhoto(StrictModel):
     width_px: int = Field(..., gt=0)
     height_px: int = Field(..., gt=0)
     sharpness_score: float = Field(..., ge=0.0)
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
 
 
 class IngestPhotoSetOutput(StrictModel):
@@ -283,14 +340,28 @@ class CalibrationReferencePoints(StrictModel):
     point_a_px: tuple[float, float]
     point_b_px: tuple[float, float]
     distance_mm: float = Field(..., gt=0)
+    scale_source: Literal["ruler", "caliper", "scale_bar", "other_known_scale"] = (
+        "other_known_scale"
+    )
+
+
+class PlaneCornerReference(StrictModel):
+    top_left_px: tuple[float, float]
+    top_right_px: tuple[float, float]
+    bottom_right_px: tuple[float, float]
+    bottom_left_px: tuple[float, float]
+    scale_source: Literal["cutting_mat", "square_grid", "a4_corners"] = "cutting_mat"
 
 
 class CalibratePlaneInput(StrictModel):
     session_id: str
     source_asset_id: str
-    method: Literal["auto_aruco", "a4_corners", "two_points"] = "auto_aruco"
+    method: Literal["auto_aruco", "a4_corners", "two_points", "four_points"] = "auto_aruco"
     plane_size_mm: PlaneSizeMM | None = None
     two_point_reference: CalibrationReferencePoints | None = None
+    four_point_reference: PlaneCornerReference | None = None
+    camera_metadata: CameraMetadata | None = None
+    distortion_profile_id: str | None = None
     printer_scale_factor: float = Field(default=1.0, gt=0)
     part_height_mm: float | None = Field(default=None, ge=0)
     camera_distance_mm: float | None = Field(default=None, gt=0)
@@ -299,6 +370,10 @@ class CalibratePlaneInput(StrictModel):
     def require_two_point_reference(self) -> "CalibratePlaneInput":
         if self.method == "two_points" and self.two_point_reference is None:
             raise ValueError("two_point_reference is required for two_points calibration")
+        if self.method == "four_points" and self.four_point_reference is None:
+            raise ValueError("four_point_reference is required for four_points calibration")
+        if self.method == "four_points" and self.plane_size_mm is None:
+            raise ValueError("plane_size_mm is required for four_points calibration")
         return self
 
 
@@ -396,6 +471,25 @@ class CompareCadToPhotoOutput(VisualDiffResult):
     pass
 
 
+class RegisterDistortionProfileInput(StrictModel):
+    session_id: str
+    profile: DistortionProfile
+
+
+class RegisterDistortionProfileOutput(StrictModel):
+    session_id: str
+    profile: DistortionProfile
+
+
+class ListDistortionProfilesInput(StrictModel):
+    session_id: str
+
+
+class ListDistortionProfilesOutput(StrictModel):
+    session_id: str
+    profiles: list[DistortionProfile] = Field(default_factory=list)
+
+
 ToolInput: TypeAlias = (
     GenerateCalibrationMatInput
     | IngestPhotoSetInput
@@ -404,6 +498,8 @@ ToolInput: TypeAlias = (
     | InspectFeatureCropInput
     | UpdatePartContextInput
     | CompareCadToPhotoInput
+    | RegisterDistortionProfileInput
+    | ListDistortionProfilesInput
 )
 
 ToolOutput: TypeAlias = (
@@ -414,5 +510,7 @@ ToolOutput: TypeAlias = (
     | InspectFeatureCropOutput
     | UpdatePartContextOutput
     | CompareCadToPhotoOutput
+    | RegisterDistortionProfileOutput
+    | ListDistortionProfilesOutput
     | ErrorPayload
 )

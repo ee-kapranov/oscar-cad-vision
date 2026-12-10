@@ -15,7 +15,9 @@ from uuid import uuid4
 from oscar_vision.schemas import (
     AssetReference,
     CalibratedAssetMetadata,
+    CameraMetadata,
     CanonicalPartSpec,
+    DistortionProfile,
     PartContext,
     utc_now,
 )
@@ -23,6 +25,7 @@ from oscar_vision.schemas import (
 _SESSION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _CONTEXT_FILENAME = "part_context.json"
 _CALIBRATION_METADATA_FILENAME = "calibration_metadata.json"
+_DISTORTION_PROFILES_FILENAME = "distortion_profiles.json"
 _COPY_BUFFER_SIZE = 1024 * 1024
 
 
@@ -52,6 +55,7 @@ class SessionStore:
         self.assets_dir = self.session_dir / "assets"
         self.context_path = self.session_dir / _CONTEXT_FILENAME
         self.calibration_metadata_path = self.session_dir / _CALIBRATION_METADATA_FILENAME
+        self.distortion_profiles_path = self.session_dir / _DISTORTION_PROFILES_FILENAME
         self.assets_dir.mkdir(parents=True, exist_ok=True)
         self.context = self._load_or_create_context()
 
@@ -90,6 +94,8 @@ class SessionStore:
         role: str,
         original_filename: str | None = None,
         media_type: str | None = None,
+        camera_metadata: CameraMetadata | None = None,
+        distortion_profile_id: str | None = None,
     ) -> AssetReference:
         """Copy a file into the session, index it by SHA-256, and persist it."""
         source = Path(source_path).expanduser().resolve()
@@ -114,6 +120,8 @@ class SessionStore:
             byte_size=source.stat().st_size,
             role=role,
             created_at=utc_now(),
+            camera_metadata=camera_metadata,
+            distortion_profile_id=distortion_profile_id,
         )
         self.context.assets[asset_id] = reference
         self.save_context()
@@ -149,6 +157,34 @@ class SessionStore:
                 f"calibration metadata is not registered for asset: {asset_id}"
             ) from exc
 
+    def set_distortion_profile(
+        self,
+        profile: DistortionProfile,
+    ) -> DistortionProfile:
+        """Persist a user or known-camera distortion profile atomically."""
+        payload = self._load_distortion_profiles()
+        payload[profile.profile_id] = profile.model_dump(mode="json")
+        self._atomic_write_json(self.distortion_profiles_path, payload)
+        return profile
+
+    def get_distortion_profile(self, profile_id: str) -> DistortionProfile:
+        """Resolve a persisted distortion profile for later camera reuse."""
+        payload = self._load_distortion_profiles()
+        try:
+            return DistortionProfile.model_validate(payload[profile_id])
+        except KeyError as exc:
+            raise FileNotFoundError(
+                f"distortion profile is not registered: {profile_id}"
+            ) from exc
+
+    def list_distortion_profiles(self) -> list[DistortionProfile]:
+        """Return persisted distortion profiles in stable profile-ID order."""
+        payload = self._load_distortion_profiles()
+        return [
+            DistortionProfile.model_validate(payload[profile_id])
+            for profile_id in sorted(payload)
+        ]
+
     def set_latest_spec(self, spec: CanonicalPartSpec) -> PartContext:
         """Persist the latest canonical extraction result."""
         self.context.latest_spec = spec
@@ -160,6 +196,14 @@ class SessionStore:
         payload = json.loads(self.calibration_metadata_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("calibration metadata must be a JSON object")
+        return payload
+
+    def _load_distortion_profiles(self) -> dict[str, object]:
+        if not self.distortion_profiles_path.exists():
+            return {}
+        payload = json.loads(self.distortion_profiles_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("distortion profiles must be a JSON object")
         return payload
 
     @staticmethod

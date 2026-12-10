@@ -15,6 +15,7 @@ from PIL import ImageOps
 from pydantic import JsonValue
 
 from oscar_vision.calibration.aruco_mat import generate_aruco_mat
+from oscar_vision.calibration.camera import extract_camera_metadata, merge_camera_metadata
 from oscar_vision.calibration.rectify import rectify_plane
 from oscar_vision.diff.cad_compare import compare_cad_images
 from oscar_vision.errors import OscarError, OscarErrorCode
@@ -26,6 +27,7 @@ from oscar_vision.schemas import (
     CalibratedAssetMetadata,
     CalibratePlaneInput,
     CalibratePlaneOutput,
+    CameraMetadata,
     CanonicalPartSpec,
     CompareCadToPhotoInput,
     CompareCadToPhotoOutput,
@@ -40,8 +42,12 @@ from oscar_vision.schemas import (
     IngestPhotoSetOutput,
     InspectFeatureCropInput,
     InspectFeatureCropOutput,
+    ListDistortionProfilesInput,
+    ListDistortionProfilesOutput,
     MeasuredMM,
     PartOverride,
+    RegisterDistortionProfileInput,
+    RegisterDistortionProfileOutput,
     SuggestedParameter,
     UpdatePartContextInput,
     UpdatePartContextOutput,
@@ -66,10 +72,13 @@ def _not_implemented(tool_name: str) -> ErrorPayload:
     return ErrorPayload.model_validate(error.to_dict())
 
 
-def _normalize_photo(source_path: Path) -> tuple[PillowImage.Image, PillowImage.Image, float]:
+def _normalize_photo(
+    source_path: Path,
+) -> tuple[PillowImage.Image, PillowImage.Image, float, CameraMetadata | None]:
     with PillowImage.open(source_path) as source:
         normalized = ImageOps.exif_transpose(source).convert("RGB")
         normalized.load()
+    camera_metadata = extract_camera_metadata(source_path)
     gray = cv2.cvtColor(np.asarray(normalized), cv2.COLOR_RGB2GRAY)
     height_px, width_px = gray.shape
     normalization_scale = 1024.0 / max(width_px, height_px)
@@ -87,7 +96,7 @@ def _normalize_photo(source_path: Path) -> tuple[PillowImage.Image, PillowImage.
         (_PREVIEW_MAX_DIMENSION_PX, _PREVIEW_MAX_DIMENSION_PX),
         resample=PillowImage.Resampling.LANCZOS,
     )
-    return normalized, preview, sharpness_score
+    return normalized, preview, sharpness_score, camera_metadata
 
 
 def _image_result(
@@ -186,7 +195,11 @@ def ingest_photo_set(
         if not source_path.is_file():
             return _asset_error(photo.path, "source photograph does not exist")
         try:
-            normalized, preview, sharpness_score = _normalize_photo(source_path)
+            normalized, preview, sharpness_score, exif_metadata = _normalize_photo(source_path)
+            camera_metadata = merge_camera_metadata(
+                exif_metadata,
+                request.camera_metadata,
+            )
         except OSError as exc:
             return _invalid_input_error(
                 "Photo could not be decoded.",
@@ -211,6 +224,8 @@ def ingest_photo_set(
                 role=f"source_photo_{photo.view}",
                 original_filename=source_path.name,
                 media_type="image/png",
+                camera_metadata=camera_metadata,
+                distortion_profile_id=request.distortion_profile_id,
             )
             preview_asset = store.register_asset(
                 preview_path,
@@ -229,6 +244,8 @@ def ingest_photo_set(
                 width_px=normalized.width,
                 height_px=normalized.height,
                 sharpness_score=sharpness_score,
+                camera_metadata=camera_metadata,
+                distortion_profile_id=request.distortion_profile_id,
             )
         )
 
@@ -264,6 +281,36 @@ def calibrate_plane(
             request.two_point_reference.point_b_px,
             request.two_point_reference.distance_mm,
         )
+    four_point_reference = None
+    if request.four_point_reference is not None:
+        four_point_reference = (
+            request.four_point_reference.top_left_px,
+            request.four_point_reference.top_right_px,
+            request.four_point_reference.bottom_right_px,
+            request.four_point_reference.bottom_left_px,
+        )
+    camera_metadata = merge_camera_metadata(
+        source_asset.camera_metadata,
+        request.camera_metadata,
+    )
+    distortion_profile_id = (
+        request.distortion_profile_id or source_asset.distortion_profile_id
+    )
+    scale_source = (
+        request.four_point_reference.scale_source
+        if request.four_point_reference is not None
+        else (
+            request.two_point_reference.scale_source
+            if request.two_point_reference is not None
+            else (
+                "auto_aruco"
+                if request.method == "auto_aruco"
+                else "a4_corners"
+                if request.method == "a4_corners"
+                else "other_known_scale"
+            )
+        )
+    )
     try:
         result = rectify_plane(
             source_image,
@@ -274,6 +321,7 @@ def calibrate_plane(
                 else None
             ),
             two_point_reference=reference,
+            four_point_reference=four_point_reference,
             printer_scale_factor=request.printer_scale_factor,
             part_height_mm=request.part_height_mm,
             camera_distance_mm=request.camera_distance_mm,
@@ -308,6 +356,9 @@ def calibrate_plane(
                     "width": result.plane_width_mm,
                     "height": result.plane_height_mm,
                 },
+                camera_metadata=camera_metadata,
+                distortion_profile_id=distortion_profile_id,
+                scale_source=scale_source,
             )
         )
 
@@ -326,10 +377,38 @@ def calibrate_plane(
         estimated_scale_uncertainty_mm=result.scale_uncertainty_mm,
         homography_3x3=result.homography_3x3.tolist(),
         warnings=list(result.warnings),
+        scale_source=scale_source,
+        camera_metadata=camera_metadata,
+        distortion_profile_id=distortion_profile_id,
         preview_asset_id=preview_asset.asset_id,
         preview_path=preview_asset.path,
     )
     return _image_result(output, [Path(preview_asset.path)])
+
+
+@mcp.tool()
+def register_distortion_profile(
+    request: RegisterDistortionProfileInput,
+) -> RegisterDistortionProfileOutput:
+    """Persist a measured or known lens distortion profile for reuse in the session."""
+    store = SessionStore.load(request.session_id)
+    profile = store.set_distortion_profile(request.profile)
+    return RegisterDistortionProfileOutput(
+        session_id=store.session_id,
+        profile=profile,
+    )
+
+
+@mcp.tool()
+def list_distortion_profiles(
+    request: ListDistortionProfilesInput,
+) -> ListDistortionProfilesOutput:
+    """List camera/lens distortion profiles already known to this local session."""
+    store = SessionStore.load(request.session_id)
+    return ListDistortionProfilesOutput(
+        session_id=store.session_id,
+        profiles=store.list_distortion_profiles(),
+    )
 
 
 @mcp.tool()

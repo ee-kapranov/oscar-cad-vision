@@ -10,6 +10,7 @@ from oscar_vision.schemas import (
     CalibratePlaneInput,
     CanonicalPartSpec,
     CompareCadToPhotoInput,
+    DistortionProfile,
     ErrorPayload,
     ExtractPartFeaturesInput,
     GenerateCalibrationMatInput,
@@ -145,6 +146,26 @@ def test_asset_map_requires_matching_asset_id() -> None:
 
     with pytest.raises(ValidationError):
         PartContext(session_id="session", assets={"different": asset})
+
+
+def test_distortion_profile_round_trip(tmp_path: Path) -> None:
+    store = SessionStore(session_id="lens-session", cache_dir=tmp_path / "cache")
+    profile = DistortionProfile(
+        profile_id="example-model-50mm",
+        camera_make="ExampleCamera",
+        camera_model="Model 1",
+        lens_model="Prime 50",
+        focal_length_mm=50.0,
+        coefficients=[-0.1, 0.02, 0.0, 0.0, 0.0],
+        source="calibration",
+        confidence=0.95,
+    )
+
+    store.set_distortion_profile(profile)
+    restarted = SessionStore.load("lens-session", cache_dir=tmp_path / "cache")
+
+    assert restarted.get_distortion_profile(profile.profile_id) == profile
+    assert restarted.list_distortion_profiles() == [profile]
 
 
 def test_cache_cleanup_removes_only_expired_sessions(tmp_path: Path) -> None:
