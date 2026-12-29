@@ -14,7 +14,3 @@
 
 ### Other
 - Initial commit: O.S.C.A.R. scaffold (132ec1b)
-- Uncommitted change: bootstrap.sh
-- Uncommitted change: oscar_vision/__init__.py
-- Uncommitted change: pyproject.toml
-- Uncommitted change: tests/unit/test_scaffold.py

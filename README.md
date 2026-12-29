@@ -1,29 +1,48 @@
 # O.S.C.A.R. (`oscar-cad-vision`)
 
-**O.S.C.A.R.** (_Optical System for Calibration, Analysis & Reverse-engineering_) is an isolated local MCP server (`oscar-mcp`) that converts calibrated photographs of physical parts into millimeter-accurate parametric specifications (`CanonicalPartSpec`) and closes the visual verification loop with **W.A.L.T.E.R.** (`walter-cad-assistant`).
+**O.S.C.A.R.** (_Optical System for Calibration, Analysis & Reverse-engineering_) is an isolated local MCP server (`oscar-mcp`) for optical calibration, uncalibrated sketch/dimension-photo analysis, model render inspection/diffing, and closed-loop visual verification with [**W.A.L.T.E.R.** (`walter-cad-assistant`)](https://github.com/ee-kapranov/walter-cad-assistant).
 
-## Architecture Overview
+## Capabilities (11 Strict MCP Tools)
 
-- **Isolated CV Stack:** Runs in its own Python 3.11+ environment (`OpenCV`, `NumPy`, `SciPy`, `Shapely`, `Pillow`, `ReportLab`) with zero dependencies inside FreeCAD.
-- **Metrology-First:** Generates 1:1 printable ArUco calibration mats (`oscar_mat_a4.pdf` / `oscar_mat_a3.pdf`), rectifies perspective, tracks reprojection error, and outputs right-handed Cartesian millimeter coordinates (`Y` up).
-- **Generic Scale Sources:** Supports ArUco, sheet corners, two-point rulers/calipers/scale bars, and four-point cutting mats or square grids.
-- **Camera Reuse:** Extracts standard camera/lens/focal EXIF metadata and stores named lens distortion profiles for later sessions.
-- **CV + VLM Split:** OpenCV handles sub-pixel contours, arcs, holes, and slots; VLM inspects hi-res millimeter-gridded ROI crops for engineering semantics (through-hole vs. countersink, fillets, chamfers).
-- **Closed Visual Diff:** Compares orthogonal wireframe renders from W.A.L.T.E.R. against rectified part photos with IoU and millimeter contour-error metrics.
+- **Calibrated Photo-to-CAD:** `generate_calibration_mat`, `ingest_photo_set`, `calibrate_plane` (ArUco, A4/sheet corners, cutting-mat 4-point homography, 2-point ruler/caliper), `extract_part_features`, `inspect_feature_crop`, `update_part_context`, `compare_cad_to_photo`.
+- **Camera Profiles:** `register_distortion_profile`, `list_distortion_profiles` (EXIF extraction + persistent lens distortion profiles).
+- **Token-Efficient Sketch & Model Render Analysis:**
+  - `analyze_sketch_image` — extracts normalized outline/hole topology and compact annotation ROI crops from uncalibrated user sketches or dimension photos (`include_crops=false` by default).
+  - `analyze_model_renders` — inspects model viewport PNGs (blank-frame check, foreground coverage, edge density) and compares before/after renders to emit diff metrics and compact change crops (`include_crops=false` by default).
+- **Isolated & Strict:** Runs in its own Python 3.11+ environment (`OpenCV`, `NumPy`, `SciPy`, `Shapely`, `Pillow`, `ReportLab`) with zero FreeCAD imports and `StrictModel` (`extra="forbid"`) schemas.
 
 ## Quick Start
 
 ```bash
-    python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -e ".[dev]"
-    ./scripts/verify_local.sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+./scripts/verify_local.sh
+```
+
+Or install directly from GitHub:
+
+```bash
+pip install "git+https://github.com/ee-kapranov/oscar-cad-vision.git"
+```
+
+### Register as an MCP Server
+
+```bash
+# Antigravity / Claude Code / Gemini CLI
+agy mcp add oscar oscar-mcp
+# or inside a cloned repo:
+agy mcp add oscar /path/to/oscar-cad-vision/.venv/bin/oscar-mcp
 ```
 
 ## Documentation
 
-- `AGENTS.md` — Repository rules and workflow invariants for AI coding agents.
-- `docs/PLAN.md` — Sprint-by-sprint engineering plan, contracts, corner cases, and acceptance criteria.
-- `docs/WALTER_INTEGRATION.md` — Exact `Image::ImagePlane` attachment and wireframe handoff contract.
-- `docs/adr/` — Append-only Architecture Decision Records.
-- `skills/oscar-photo-to-part/SKILL.md` — Reverse-engineering agent workflow skill.
+- [AGENTS.md](AGENTS.md) — Repository rules and isolation invariants.
+- [docs/PLAN.md](docs/PLAN.md) — Engineering plan, contracts, and acceptance criteria.
+- [docs/WALTER_INTEGRATION.md](docs/WALTER_INTEGRATION.md) — Companion `Image::ImagePlane` and wireframe handoff contract with W.A.L.T.E.R.
+- [docs/adr/](docs/adr/) — Append-only Architecture Decision Records.
+- [skills/oscar-photo-to-part/SKILL.md](skills/oscar-photo-to-part/SKILL.md) — Reverse-engineering agent workflow skill.
+
+## License
+
+Licensed under the **W.A.L.T.E.R. Source-Available License 1.0** — see [LICENSE.md](LICENSE.md).

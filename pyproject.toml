@@ -7,6 +7,8 @@ name = "oscar-cad-vision"
 version = "0.2.0"
 description = "O.S.C.A.R. — Optical System for Calibration, Analysis & Reverse-engineering (MCP server for photo-to-CAD workflows)"
 readme = "README.md"
+license = {file = "LICENSE.md"}
+authors = [{name = "Yehor Kapranov"}]
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.2.0,<2",
@@ -27,6 +29,11 @@ dev = [
 
 [project.scripts]
 oscar-mcp = "oscar_vision.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/ee-kapranov/oscar-cad-vision"
+Repository = "https://github.com/ee-kapranov/oscar-cad-vision"
+Companion = "https://github.com/ee-kapranov/walter-cad-assistant"
 
 [tool.hatch.build.targets.wheel]
 packages = ["oscar_vision"]

@@ -31,3 +31,17 @@ def test_error_serialization() -> None:
     payload = err.to_dict()
     assert payload["error_code"] == "MARKERS_NOT_FOUND"
     assert payload["details"]["detected_ids"] == [0, 1, 2]
+
+
+def test_release_bundle_requires_clean_tagged_commit(tmp_path: Path) -> None:
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "build_release_bundle.py"
+    spec = importlib.util.spec_from_file_location("oscar_build_release", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    repo = Path(__file__).resolve().parents[2]
+    with pytest.raises(RuntimeError):
+        mod.build_release_bundle(repo, tmp_path / "dist")
