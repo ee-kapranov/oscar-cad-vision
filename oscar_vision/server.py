@@ -18,19 +18,28 @@ from oscar_vision.calibration.aruco_mat import generate_aruco_mat
 from oscar_vision.calibration.camera import extract_camera_metadata, merge_camera_metadata
 from oscar_vision.calibration.rectify import rectify_plane
 from oscar_vision.diff.cad_compare import compare_cad_images
+from oscar_vision.diff.render_compare import compare_render_pair, inspect_single_render
 from oscar_vision.errors import OscarError, OscarErrorCode
 from oscar_vision.extraction.contour_fit import fit_outer_contour
 from oscar_vision.extraction.holes import classify_inner_contours, detect_symmetry_axes
 from oscar_vision.extraction.segment import AmbiguousSegmentationError, segment_part
+from oscar_vision.extraction.sketch import analyze_sketch
 from oscar_vision.extraction.standard_snap import recompute_part_spec, snap_part_spec
 from oscar_vision.schemas import (
+    AnalyzeModelRendersInput,
+    AnalyzeModelRendersOutput,
+    AnalyzeSketchImageInput,
+    AnalyzeSketchImageOutput,
+    BBoxPx,
     CalibratedAssetMetadata,
     CalibratePlaneInput,
     CalibratePlaneOutput,
     CameraMetadata,
     CanonicalPartSpec,
+    ChangedRegion,
     CompareCadToPhotoInput,
     CompareCadToPhotoOutput,
+    DimensionCropRef,
     ErrorPayload,
     ExtractPartFeaturesInput,
     ExtractPartFeaturesOutput,
@@ -45,9 +54,13 @@ from oscar_vision.schemas import (
     ListDistortionProfilesInput,
     ListDistortionProfilesOutput,
     MeasuredMM,
+    NormalizedBBox,
     PartOverride,
     RegisterDistortionProfileInput,
     RegisterDistortionProfileOutput,
+    RenderDiffSummary,
+    RenderMetrics,
+    SketchHoleHint,
     SuggestedParameter,
     UpdatePartContextInput,
     UpdatePartContextOutput,
@@ -106,6 +119,8 @@ def _image_result(
         | ExtractPartFeaturesOutput
         | InspectFeatureCropOutput
         | CompareCadToPhotoOutput
+        | AnalyzeSketchImageOutput
+        | AnalyzeModelRendersOutput
     ),
     preview_paths: list[Path],
 ) -> CallToolResult:
@@ -750,6 +765,259 @@ def compare_cad_to_photo(
         overlay_path=overlay_asset.path,
     )
     return _image_result(output, [Path(overlay_asset.path)])
+
+
+@mcp.tool()
+def analyze_sketch_image(
+    request: AnalyzeSketchImageInput,
+) -> AnalyzeSketchImageOutput | ErrorPayload:
+    """Analyze an uncalibrated user sketch or dimension photo into topology + ROI crops."""
+    store = (
+        SessionStore.load(request.session_id)
+        if request.session_id is not None
+        else SessionStore()
+    )
+    if request.asset_id is not None:
+        try:
+            asset = store.get_asset(request.asset_id)
+        except FileNotFoundError as exc:
+            return ErrorPayload(
+                error_code=OscarErrorCode.ASSET_NOT_FOUND,
+                message=str(exc),
+                details={"asset_id": request.asset_id},
+            )
+    else:
+        assert request.image_path is not None
+        supplied = Path(request.image_path).expanduser()
+        if not supplied.is_absolute():
+            return _invalid_input_error(
+                "Sketch image path must be absolute.",
+                {"path": request.image_path},
+            )
+        resolved = supplied.resolve()
+        if not resolved.is_file():
+            return _asset_error(request.image_path, "Sketch image does not exist")
+        try:
+            normalized, _, _, camera_metadata = _normalize_photo(resolved)
+        except Exception as exc:
+            return _invalid_input_error(
+                f"Sketch image could not be decoded: {exc}",
+                {"path": str(resolved)},
+            )
+        with tempfile.TemporaryDirectory(dir=store.session_dir) as tmp_dir:
+            norm_path = Path(tmp_dir) / f"{resolved.stem}_sketch.png"
+            normalized.save(norm_path, format="PNG")
+            asset = store.register_asset(
+                norm_path,
+                role="sketch_source",
+                original_filename=resolved.name,
+                media_type="image/png",
+                camera_metadata=camera_metadata,
+            )
+
+    image_bgr = cv2.imread(asset.path, cv2.IMREAD_COLOR)
+    if image_bgr is None:
+        return _invalid_input_error("Sketch asset could not be decoded.")
+
+    try:
+        analysis = analyze_sketch(image_bgr, max_crops=request.max_dimension_crops)
+    except ValueError as exc:
+        return _invalid_input_error(str(exc))
+
+    crop_refs: list[DimensionCropRef] = []
+    crop_paths: list[Path] = []
+    with tempfile.TemporaryDirectory(dir=store.session_dir) as tmp_dir:
+        for crop in analysis.dimension_crops:
+            crop_file = Path(tmp_dir) / f"{crop.crop_id.lower()}.png"
+            if not cv2.imwrite(str(crop_file), crop.image_bgr):
+                continue
+            crop_asset = store.register_asset(
+                crop_file,
+                role="sketch_dimension_crop",
+                original_filename=crop_file.name,
+                media_type="image/png",
+            )
+            crop_refs.append(
+                DimensionCropRef(
+                    crop_id=crop.crop_id,
+                    bbox_px=BBoxPx(
+                        x_min=crop.bbox_px[0],
+                        y_min=crop.bbox_px[1],
+                        width=crop.bbox_px[2],
+                        height=crop.bbox_px[3],
+                    ),
+                    area_fraction=crop.area_fraction,
+                    crop_asset_id=crop_asset.asset_id,
+                    crop_path=crop_asset.path,
+                )
+            )
+            crop_paths.append(Path(crop_asset.path))
+
+    outline_norm = (
+        NormalizedBBox(
+            x_min=analysis.outline_bbox_norm[0],
+            y_min=analysis.outline_bbox_norm[1],
+            width=analysis.outline_bbox_norm[2],
+            height=analysis.outline_bbox_norm[3],
+        )
+        if analysis.outline_bbox_norm is not None
+        else None
+    )
+    output = AnalyzeSketchImageOutput(
+        session_id=store.session_id,
+        source_asset_id=asset.asset_id,
+        kind=request.kind,
+        width_px=analysis.width_px,
+        height_px=analysis.height_px,
+        aspect_ratio=analysis.aspect_ratio,
+        outline_bbox_norm=outline_norm,
+        contour_vertex_count=analysis.contour_vertex_count,
+        holes=[
+            SketchHoleHint(
+                center_nx=h.center_nx,
+                center_ny=h.center_ny,
+                diameter_ratio=h.diameter_ratio,
+                confidence=h.confidence,
+            )
+            for h in analysis.holes
+        ],
+        symmetry_horizontal=analysis.symmetry_horizontal,
+        symmetry_vertical=analysis.symmetry_vertical,
+        dimension_crops=crop_refs,
+        crops_included=request.include_crops and bool(crop_paths),
+    )
+    if request.include_crops and crop_paths:
+        return _image_result(output, crop_paths)
+    return output
+
+
+@mcp.tool()
+def analyze_model_renders(
+    request: AnalyzeModelRendersInput,
+) -> AnalyzeModelRendersOutput | ErrorPayload:
+    """Inspect model viewport PNGs and optional before/after baselines with compact diff crops."""
+    store = (
+        SessionStore.load(request.session_id)
+        if request.session_id is not None
+        else SessionStore()
+    )
+
+    def _load_png(raw_path: str) -> tuple[Path, np.ndarray] | ErrorPayload:
+        p = Path(raw_path).expanduser()
+        if not p.is_absolute():
+            return _invalid_input_error(
+                "Render path must be absolute.", {"path": raw_path}
+            )
+        resolved = p.resolve()
+        if not resolved.is_file():
+            return _asset_error(raw_path, "Render image does not exist")
+        img = cv2.imread(str(resolved), cv2.IMREAD_COLOR)
+        if img is None:
+            return _invalid_input_error(
+                "Render image could not be decoded.", {"path": str(resolved)}
+            )
+        return resolved, img
+
+    loaded_renders: list[tuple[Path, np.ndarray]] = []
+    for raw in request.render_paths:
+        loaded = _load_png(raw)
+        if isinstance(loaded, ErrorPayload):
+            return loaded
+        loaded_renders.append(loaded)
+
+    loaded_baselines: list[tuple[Path, np.ndarray]] = []
+    if request.baseline_paths is not None:
+        for raw in request.baseline_paths:
+            loaded = _load_png(raw)
+            if isinstance(loaded, ErrorPayload):
+                return loaded
+            loaded_baselines.append(loaded)
+
+    render_metrics: list[RenderMetrics] = []
+    for resolved, img in loaded_renders:
+        m = inspect_single_render(img)
+        render_metrics.append(
+            RenderMetrics(
+                render_path=str(resolved),
+                width_px=m.width_px,
+                height_px=m.height_px,
+                foreground_fraction=m.foreground_fraction,
+                edge_density=m.edge_density,
+                is_blank=m.is_blank,
+                bbox_norm=(
+                    NormalizedBBox(
+                        x_min=m.bbox_norm[0],
+                        y_min=m.bbox_norm[1],
+                        width=m.bbox_norm[2],
+                        height=m.bbox_norm[3],
+                    )
+                    if m.bbox_norm is not None
+                    else None
+                ),
+            )
+        )
+
+    diffs: list[RenderDiffSummary] = []
+    crop_paths: list[Path] = []
+    if loaded_baselines:
+        with tempfile.TemporaryDirectory(dir=store.session_dir) as tmp_dir:
+            for idx, ((r_path, r_img), (b_path, b_img)) in enumerate(
+                zip(loaded_renders, loaded_baselines, strict=True), start=1
+            ):
+                diff_res = compare_render_pair(
+                    r_img,
+                    b_img,
+                    diff_threshold=request.diff_threshold,
+                    max_regions=request.max_regions,
+                )
+                region_refs: list[ChangedRegion] = []
+                for reg in diff_res.regions:
+                    crop_file = Path(tmp_dir) / f"diff_{idx}_{reg.region_id.lower()}.png"
+                    if not cv2.imwrite(str(crop_file), reg.crop_bgr):
+                        continue
+                    crop_asset = store.register_asset(
+                        crop_file,
+                        role="render_diff_crop",
+                        original_filename=crop_file.name,
+                        media_type="image/png",
+                    )
+                    region_refs.append(
+                        ChangedRegion(
+                            region_id=reg.region_id,
+                            bbox_px=BBoxPx(
+                                x_min=reg.bbox_px[0],
+                                y_min=reg.bbox_px[1],
+                                width=reg.bbox_px[2],
+                                height=reg.bbox_px[3],
+                            ),
+                            area_fraction=reg.area_fraction,
+                            crop_asset_id=crop_asset.asset_id,
+                            crop_path=crop_asset.path,
+                        )
+                    )
+                    crop_paths.append(Path(crop_asset.path))
+                diffs.append(
+                    RenderDiffSummary(
+                        render_path=str(r_path),
+                        baseline_path=str(b_path),
+                        changed_fraction=diff_res.changed_fraction,
+                        mean_abs_diff=diff_res.mean_abs_diff,
+                        max_abs_diff=diff_res.max_abs_diff,
+                        identical=diff_res.identical,
+                        regions=region_refs,
+                    )
+                )
+
+    output = AnalyzeModelRendersOutput(
+        session_id=store.session_id,
+        renders=render_metrics,
+        diffs=diffs,
+        any_blank=any(r.is_blank for r in render_metrics),
+        crops_included=request.include_crops and bool(crop_paths),
+    )
+    if request.include_crops and crop_paths:
+        return _image_result(output, crop_paths)
+    return output
 
 
 def _semantics_overrides(update: HoleSemanticsUpdate) -> list[PartOverride]:
