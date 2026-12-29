@@ -61,7 +61,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "oscar-cad-vision"
-version = "0.1.0"
+version = "0.3.0"
 description = "O.S.C.A.R. — Optical System for Calibration, Analysis & Reverse-engineering (MCP server for photo-to-CAD workflows)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -305,7 +305,7 @@ EOF
 cat << 'EOF' > oscar_vision/__init__.py
 """O.S.C.A.R. — Optical System for Calibration, Analysis & Reverse-engineering."""
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 EOF
 
 cat << 'EOF' > oscar_vision/__main__.py
@@ -449,7 +449,7 @@ from oscar_vision.schemas import PlaneSizeMM
 
 
 def test_version_defined() -> None:
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.3.0"
 
 
 def test_strict_model_forbids_extra_fields() -> None:

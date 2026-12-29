@@ -490,6 +490,122 @@ class ListDistortionProfilesOutput(StrictModel):
     profiles: list[DistortionProfile] = Field(default_factory=list)
 
 
+class BBoxPx(StrictModel):
+    x_min: int = Field(..., ge=0)
+    y_min: int = Field(..., ge=0)
+    width: int = Field(..., gt=0)
+    height: int = Field(..., gt=0)
+
+
+class NormalizedBBox(StrictModel):
+    x_min: float = Field(..., ge=0.0, le=1.0)
+    y_min: float = Field(..., ge=0.0, le=1.0)
+    width: float = Field(..., gt=0.0, le=1.0)
+    height: float = Field(..., gt=0.0, le=1.0)
+
+
+class SketchHoleHint(StrictModel):
+    center_nx: float = Field(..., ge=0.0, le=1.0)
+    center_ny: float = Field(..., ge=0.0, le=1.0)
+    diameter_ratio: float = Field(..., gt=0.0)
+    confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class DimensionCropRef(StrictModel):
+    crop_id: str = Field(..., min_length=1)
+    bbox_px: BBoxPx
+    area_fraction: float = Field(..., gt=0.0, le=1.0)
+    crop_asset_id: str = Field(..., min_length=1)
+    crop_path: str = Field(..., min_length=1)
+
+
+class AnalyzeSketchImageInput(StrictModel):
+    session_id: str | None = None
+    image_path: str | None = None
+    asset_id: str | None = None
+    kind: Literal["auto", "sketch", "dimension_photo"] = "auto"
+    max_dimension_crops: int = Field(default=8, ge=1, le=24)
+    include_crops: bool = False
+
+    @model_validator(mode="after")
+    def require_single_source(self) -> "AnalyzeSketchImageInput":
+        if (self.image_path is None) == (self.asset_id is None):
+            raise ValueError("provide exactly one of image_path or asset_id")
+        if self.asset_id is not None and not self.session_id:
+            raise ValueError("session_id is required when asset_id is provided")
+        return self
+
+
+class AnalyzeSketchImageOutput(StrictModel):
+    session_id: str
+    source_asset_id: str
+    kind: Literal["auto", "sketch", "dimension_photo"]
+    width_px: int = Field(..., gt=0)
+    height_px: int = Field(..., gt=0)
+    aspect_ratio: float = Field(..., gt=0.0)
+    outline_bbox_norm: NormalizedBBox | None = None
+    contour_vertex_count: int = Field(..., ge=0)
+    holes: list[SketchHoleHint] = Field(default_factory=list)
+    symmetry_horizontal: float = Field(..., ge=0.0, le=1.0)
+    symmetry_vertical: float = Field(..., ge=0.0, le=1.0)
+    dimension_crops: list[DimensionCropRef] = Field(default_factory=list)
+    crops_included: bool = False
+
+
+class AnalyzeModelRendersInput(StrictModel):
+    session_id: str | None = None
+    render_paths: list[str] = Field(..., min_length=1, max_length=12)
+    baseline_paths: list[str] | None = None
+    diff_threshold: int = Field(default=12, ge=1, le=255)
+    max_regions: int = Field(default=6, ge=1, le=16)
+    include_crops: bool = False
+
+    @model_validator(mode="after")
+    def check_baseline_length(self) -> "AnalyzeModelRendersInput":
+        if (
+            self.baseline_paths is not None
+            and len(self.baseline_paths) != len(self.render_paths)
+        ):
+            raise ValueError("baseline_paths length must match render_paths length")
+        return self
+
+
+class RenderMetrics(StrictModel):
+    render_path: str = Field(..., min_length=1)
+    width_px: int = Field(..., gt=0)
+    height_px: int = Field(..., gt=0)
+    foreground_fraction: float = Field(..., ge=0.0, le=1.0)
+    edge_density: float = Field(..., ge=0.0, le=1.0)
+    is_blank: bool
+    bbox_norm: NormalizedBBox | None = None
+
+
+class ChangedRegion(StrictModel):
+    region_id: str = Field(..., min_length=1)
+    bbox_px: BBoxPx
+    area_fraction: float = Field(..., gt=0.0, le=1.0)
+    crop_asset_id: str = Field(..., min_length=1)
+    crop_path: str = Field(..., min_length=1)
+
+
+class RenderDiffSummary(StrictModel):
+    render_path: str = Field(..., min_length=1)
+    baseline_path: str = Field(..., min_length=1)
+    changed_fraction: float = Field(..., ge=0.0, le=1.0)
+    mean_abs_diff: float = Field(..., ge=0.0)
+    max_abs_diff: int = Field(..., ge=0, le=255)
+    identical: bool
+    regions: list[ChangedRegion] = Field(default_factory=list)
+
+
+class AnalyzeModelRendersOutput(StrictModel):
+    session_id: str
+    renders: list[RenderMetrics] = Field(default_factory=list)
+    diffs: list[RenderDiffSummary] = Field(default_factory=list)
+    any_blank: bool
+    crops_included: bool = False
+
+
 ToolInput: TypeAlias = (
     GenerateCalibrationMatInput
     | IngestPhotoSetInput
@@ -500,6 +616,8 @@ ToolInput: TypeAlias = (
     | CompareCadToPhotoInput
     | RegisterDistortionProfileInput
     | ListDistortionProfilesInput
+    | AnalyzeSketchImageInput
+    | AnalyzeModelRendersInput
 )
 
 ToolOutput: TypeAlias = (
@@ -512,5 +630,7 @@ ToolOutput: TypeAlias = (
     | CompareCadToPhotoOutput
     | RegisterDistortionProfileOutput
     | ListDistortionProfilesOutput
+    | AnalyzeSketchImageOutput
+    | AnalyzeModelRendersOutput
     | ErrorPayload
 )

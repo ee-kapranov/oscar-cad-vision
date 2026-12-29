@@ -9,6 +9,7 @@ echo "[1/5] Checking ADR structure..."
 test -f docs/adr/README.md
 test -f docs/adr/0001-isolated-vision-mcp-and-canonical-spec.md
 test -f docs/adr/0002-universal-image-scale-and-camera-profiles.md
+test -f docs/adr/0003-sketch-and-render-analysis.md
 
 echo "[2/5] Checking FreeCAD import isolation..."
 python - <<'PY'
@@ -48,6 +49,8 @@ expected = {
     "compare_cad_to_photo",
     "register_distortion_profile",
     "list_distortion_profiles",
+    "analyze_sketch_image",
+    "analyze_model_renders",
 }
 tools = {tool.name: tool for tool in mcp._tool_manager.list_tools()}
 registered = set(tools)
