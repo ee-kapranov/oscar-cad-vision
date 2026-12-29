@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "oscar-cad-vision"
-version = "0.2.0"
+version = "0.3.0"
 description = "O.S.C.A.R. — Optical System for Calibration, Analysis & Reverse-engineering (MCP server for photo-to-CAD workflows)"
 readme = "README.md"
 license = {file = "LICENSE.md"}
